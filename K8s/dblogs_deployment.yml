@@ -1,0 +1,74 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dblogs-init
+data:
+  rbacdb.sql: |
+    CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+    CREATE TABLE IF NOT EXISTS logs (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        timestamp TEXT,
+        username VARCHAR(255),
+        action TEXT,
+        status TEXT,
+        created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    INSERT INTO logs (timestamp, username, action, status, created_at)
+    VALUES
+        ('2026-09-14 08:00:00', 'admin@rbac.local', 'login', 'success', CURRENT_TIMESTAMP),
+        ('2026-09-14 08:15:00', 'jane.doe@rbac.local', 'create_user', 'success', CURRENT_TIMESTAMP),
+        ('2026-09-14 08:30:00', 'john.smith@rbac.local', 'update_profile', 'success', CURRENT_TIMESTAMP);
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: dblogs-pvc
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dblogs-deployment
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: dblogs
+  template:
+    metadata:
+      labels:
+        app: dblogs
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:18-alpine3.24
+          ports:
+            - containerPort: 5432
+          env:
+            - name: POSTGRES_USER
+              value: postgres
+            - name: POSTGRES_PASSWORD
+              value: mysecretpassword
+            - name: POSTGRES_DB
+              value: rbacdb
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql
+            - name: init-sql
+              mountPath: /docker-entrypoint-initdb.d/rbacdb.sql
+              subPath: rbacdb.sql
+              readOnly: true
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: dblogs-pvc
+        - name: init-sql
+          configMap:
+            name: dblogs-init

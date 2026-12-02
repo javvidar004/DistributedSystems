@@ -16,6 +16,7 @@ import (
 	"github.com/IBM/sarama"
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"google.golang.org/grpc"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -25,6 +26,7 @@ import (
 	"proyecto.com/m/models"
 	"proyecto.com/m/pb"
 	"proyecto.com/m/service"
+	"proyecto.com/m/telemetry"
 )
 
 func HeartbeatRequest(lbHost string, instanceID string) {
@@ -80,6 +82,7 @@ func consumeLogsFromKafka(logsSvc *service.LogsService) {
 			if msg == nil {
 				continue
 			}
+			telemetry.KafkaMessages.WithLabelValues("received").Inc()
 			var payload struct {
 				Timestamp string `json:"timestamp"`
 				Username  string `json:"username"`
@@ -87,6 +90,7 @@ func consumeLogsFromKafka(logsSvc *service.LogsService) {
 				Status    string `json:"status"`
 			}
 			if err := json.Unmarshal(msg.Value, &payload); err != nil {
+				telemetry.KafkaMessages.WithLabelValues("decode_error").Inc()
 				log.Printf("error unmarshalling kafka log payload: %v", err)
 				continue
 			}
@@ -96,10 +100,14 @@ func consumeLogsFromKafka(logsSvc *service.LogsService) {
 				Action:    payload.Action,
 				Status:    payload.Status,
 			}); err != nil {
+				telemetry.KafkaMessages.WithLabelValues("persistence_error").Inc()
 				log.Printf("error persisting log from kafka: %v", err)
+			} else {
+				telemetry.KafkaMessages.WithLabelValues("persisted").Inc()
 			}
 		case err := <-partitionConsumer.Errors():
 			if err != nil {
+				telemetry.KafkaMessages.WithLabelValues("consumer_error").Inc()
 				log.Printf("kafka consumer error: %v", err)
 			}
 		}
@@ -147,7 +155,10 @@ func main() {
 	logsSvc := service.NewLogsService(db)
 	go consumeLogsFromKafka(logsSvc)
 
+	telemetry.Init("logs")
+
 	router := gin.Default()
+	router.Use(telemetry.GinMiddleware("logs"))
 	router.Use(cors.New(cors.Config{
 		AllowOrigins:     []string{"*"},
 		AllowMethods:     []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
@@ -162,6 +173,7 @@ func main() {
 	router.GET("/log", controllers.WithInstanceHeader(controllers.GetLogHandler(logsSvc)))
 	router.POST("/log", controllers.WithInstanceHeader(controllers.NewLogHandler(logsSvc)))
 	router.GET("/heartbeat", controllers.WithInstanceHeader(controllers.HeartbeatHandler()))
+	router.GET("/metrics", gin.WrapH(promhttp.Handler()))
 
 	srv := &http.Server{
 		Addr:    ":" + httpPort,
@@ -172,7 +184,7 @@ func main() {
 	if err != nil {
 		log.Fatal("failed to listen for gRPC:", err)
 	}
-	grpcSrv := grpc.NewServer()
+	grpcSrv := grpc.NewServer(grpc.UnaryInterceptor(telemetry.UnaryServerInterceptor("logs")))
 	pb.RegisterLogsServiceServer(grpcSrv, grpcserver.NewLogsServer(logsSvc))
 
 	errCh := make(chan error, 2)
