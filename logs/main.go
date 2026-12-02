@@ -156,8 +156,17 @@ func main() {
 	go consumeLogsFromKafka(logsSvc)
 
 	telemetry.Init("logs")
+	traceShutdown := telemetry.SetupTracing("logs")
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := traceShutdown(ctx); err != nil {
+			log.Printf("error shutting down tracer provider: %v", err)
+		}
+	}()
 
 	router := gin.Default()
+	router.Use(telemetry.GinTracingMiddleware("logs"))
 	router.Use(telemetry.GinMiddleware("logs"))
 	router.Use(cors.New(cors.Config{
 		AllowOrigins:     []string{"*"},
@@ -184,7 +193,18 @@ func main() {
 	if err != nil {
 		log.Fatal("failed to listen for gRPC:", err)
 	}
-	grpcSrv := grpc.NewServer(grpc.UnaryInterceptor(telemetry.UnaryServerInterceptor("logs")))
+
+	serverTLS, err := loadServerTLSCredentials("/etc/grpc/tls")
+	if err != nil {
+		log.Fatalf("failed to load logs gRPC server TLS credentials: %v", err)
+	}
+	grpcSrv := grpc.NewServer(
+		grpc.Creds(serverTLS),
+		grpc.StatsHandler(telemetry.TracingServerStatsHandler()),
+		grpc.ChainUnaryInterceptor(
+			telemetry.UnaryServerInterceptor("logs"),
+		),
+	)
 	pb.RegisterLogsServiceServer(grpcSrv, grpcserver.NewLogsServer(logsSvc))
 
 	errCh := make(chan error, 2)
