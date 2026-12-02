@@ -90,8 +90,17 @@ func main() {
 	usersSvc := service.NewUsersService(db)
 
 	telemetry.Init("users")
+	traceShutdown := telemetry.SetupTracing("users")
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := traceShutdown(ctx); err != nil {
+			log.Printf("error shutting down tracer provider: %v", err)
+		}
+	}()
 
 	router := gin.Default()
+	router.Use(telemetry.GinTracingMiddleware("users"))
 	router.Use(telemetry.GinMiddleware("users"))
 	router.Use(cors.New(cors.Config{
 		AllowOrigins:     []string{"http://localhost:3000", "http://127.0.0.1:3000"},
@@ -121,7 +130,17 @@ func main() {
 	if err != nil {
 		log.Fatal("failed to listen for gRPC:", err)
 	}
-	grpcSrv := grpc.NewServer(grpc.UnaryInterceptor(telemetry.UnaryServerInterceptor("users")))
+	serverTLS, err := loadServerTLSCredentials("/etc/grpc/tls")
+	if err != nil {
+		log.Fatalf("failed to load users gRPC server TLS credentials: %v", err)
+	}
+	grpcSrv := grpc.NewServer(
+		grpc.Creds(serverTLS),
+		grpc.StatsHandler(telemetry.TracingServerStatsHandler()),
+		grpc.ChainUnaryInterceptor(
+			telemetry.UnaryServerInterceptor("users"),
+		),
+	)
 	pb.RegisterUsersServiceServer(grpcSrv, grpcserver.NewUsersServer(usersSvc))
 
 	errCh := make(chan error, 2)
