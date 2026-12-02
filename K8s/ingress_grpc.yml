@@ -1,0 +1,32 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: app-grpc-ingress
+  annotations:
+    nginx.ingress.kubernetes.io/backend-protocol: "GRPC"
+spec:
+  ingressClassName: nginx
+  rules:
+  - http:
+      paths:
+      - path: /auth.v1.AuthService/
+        pathType: Prefix
+        backend:
+          service:
+            name: auth-service
+            port:
+              number: 50051
+      - path: /users.v1.UsersService/
+        pathType: Prefix
+        backend:
+          service:
+            name: users-service
+            port:
+              number: 50051
+      - path: /logs.v1.LogsService/
+        pathType: Prefix
+        backend:
+          service:
+            name: logs-service
+            port:
+              number: 50051
