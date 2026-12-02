@@ -1,0 +1,77 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dbusers-init
+data:
+  rbacdb.sql: |
+    CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+    CREATE TABLE IF NOT EXISTS users (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        email VARCHAR(255) UNIQUE NOT NULL,
+        name VARCHAR(255),
+        last_name VARCHAR(255),
+        work_position VARCHAR(255),
+        salary NUMERIC(12, 2),
+        created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    INSERT INTO users (id, email, name, last_name, work_position, salary, created_at, updated_at)
+    VALUES
+        ('8093c97f-b943-48be-a1a4-528cb355bb01', 'admin@rbac.local', 'Admin', 'User', 'System Administrator', 95000.00, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('c50a5d1e-d594-4365-8992-61ca476e19d0', 'jane.doe@rbac.local', 'Jane', 'Doe', 'Operations Manager', 72000.00, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('59659bd6-83cc-4ee8-b277-4a5960e365ad', 'john.smith@rbac.local', 'John', 'Smith', 'Support Analyst', 48000.00, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+    ON CONFLICT (email) DO NOTHING;
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: dbusers-pvc
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dbusers-deployment
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: dbusers
+  template:
+    metadata:
+      labels:
+        app: dbusers
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:18-alpine3.24
+          ports:
+            - containerPort: 5432
+          env:
+            - name: POSTGRES_USER
+              value: postgres
+            - name: POSTGRES_PASSWORD
+              value: mysecretpassword
+            - name: POSTGRES_DB
+              value: rbacdb
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql
+            - name: init-sql
+              mountPath: /docker-entrypoint-initdb.d/rbacdb.sql
+              subPath: rbacdb.sql
+              readOnly: true
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: dbusers-pvc
+        - name: init-sql
+          configMap:
+            name: dbusers-init

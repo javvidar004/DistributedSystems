@@ -1,0 +1,49 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: users-deployment
+spec:
+  selector:
+    matchLabels:
+      app: users
+  replicas: 3
+  template:
+    metadata:
+      labels:
+        app: users
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/metrics"
+    spec:
+      containers:
+      - name: users
+        image: javida04/microservices:dsusersbek8s
+        env:
+        - name: INSTANCE_ID
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: HTTP_PORT
+          value: "8080"
+        - name: GRPC_PORT
+          value: "50051"
+        - name: DB_HOST
+          value: dbusers
+        - name: DB_PORT
+          value: "5432"
+        - name: DB_USER
+          value: postgres
+        - name: DB_PASSWORD
+          value: mysecretpassword
+        - name: DB_NAME
+          value: rbacdb
+        - name: MIDDLEWARE_HOST
+          value: middleware
+        - name: KAFKA_BROKER
+          value: kafka:9092
+        - name: CONSUL_HTTP_ADDR
+          value: http://consul:8500
+        ports:
+        - containerPort: 8080
+        - containerPort: 50051
