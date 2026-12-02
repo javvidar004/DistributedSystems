@@ -14,6 +14,7 @@ import (
 
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"gorm.io/driver/postgres"
@@ -24,6 +25,7 @@ import (
 	"proyecto.com/m/models"
 	"proyecto.com/m/pb"
 	"proyecto.com/m/service"
+	"proyecto.com/m/telemetry"
 )
 
 func HeartbeatRequest(lbHost string, instanceID string) {
@@ -100,7 +102,10 @@ func main() {
 	usersClient := pb.NewUsersServiceClient(usersConn)
 	authSvc := service.NewAuthService(db, usersClient)
 
+	telemetry.Init("auth")
+
 	router := gin.Default()
+	router.Use(telemetry.GinMiddleware("auth"))
 	router.Use(cors.New(cors.Config{
 		AllowOrigins:     []string{"http://localhost:3000", "http://127.0.0.1:3000"},
 		AllowMethods:     []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
@@ -119,6 +124,9 @@ func main() {
 	router.DELETE("/delete/:userID", controllers.WithInstanceHeader(controllers.DeleteUserHandler(authSvc)))
 	router.GET("/heartbeat", controllers.WithInstanceHeader(controllers.HeartbeatHandler()))
 
+	// Prometheus metrics endpoint
+	router.GET("/metrics", gin.WrapH(promhttp.Handler()))
+
 	srv := &http.Server{
 		Addr:    ":" + httpPort,
 		Handler: router,
@@ -128,7 +136,7 @@ func main() {
 	if err != nil {
 		log.Fatal("failed to listen for gRPC:", err)
 	}
-	grpcSrv := grpc.NewServer()
+	grpcSrv := grpc.NewServer(grpc.UnaryInterceptor(telemetry.UnaryServerInterceptor("auth")))
 	pb.RegisterAuthServiceServer(grpcSrv, grpcserver.NewAuthServer(authSvc))
 
 	errCh := make(chan error, 2)
