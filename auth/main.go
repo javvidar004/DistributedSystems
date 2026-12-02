@@ -16,7 +16,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 
@@ -93,7 +92,18 @@ func main() {
 		usersGRPCAddr = "usersbe1:50051"
 	}
 
-	usersConn, err := grpc.NewClient(usersGRPCAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	// Set up mutual TLS for the users gRPC client.
+	clientTLS, err := loadClientTLSCredentials("/etc/grpc/tls", "users-service")
+	if err != nil {
+		log.Fatalf("failed to load users gRPC client TLS credentials: %v", err)
+	}
+
+	// Create gRPC client connection with TLS.
+	usersConn, err := grpc.NewClient(
+		usersGRPCAddr,
+		grpc.WithTransportCredentials(clientTLS),
+		grpc.WithStatsHandler(telemetry.TracingClientStatsHandler()),
+	)
 	if err != nil {
 		log.Fatalf("failed to connect to users gRPC service at %s: %v", usersGRPCAddr, err)
 	}
@@ -103,8 +113,17 @@ func main() {
 	authSvc := service.NewAuthService(db, usersClient)
 
 	telemetry.Init("auth")
+	traceShutdown := telemetry.SetupTracing("auth")
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := traceShutdown(ctx); err != nil {
+			log.Printf("error shutting down tracer provider: %v", err)
+		}
+	}()
 
 	router := gin.Default()
+	router.Use(telemetry.GinTracingMiddleware("auth"))
 	router.Use(telemetry.GinMiddleware("auth"))
 	router.Use(cors.New(cors.Config{
 		AllowOrigins:     []string{"http://localhost:3000", "http://127.0.0.1:3000"},
@@ -136,7 +155,18 @@ func main() {
 	if err != nil {
 		log.Fatal("failed to listen for gRPC:", err)
 	}
-	grpcSrv := grpc.NewServer(grpc.UnaryInterceptor(telemetry.UnaryServerInterceptor("auth")))
+
+	serverTLS, err := loadServerTLSCredentials("/etc/grpc/tls")
+	if err != nil {
+		log.Fatalf("failed to load auth gRPC server TLS credentials: %v", err)
+	}
+	grpcSrv := grpc.NewServer(
+		grpc.Creds(serverTLS),
+		grpc.StatsHandler(telemetry.TracingServerStatsHandler()),
+		grpc.ChainUnaryInterceptor(
+			telemetry.UnaryServerInterceptor("auth"),
+		),
+	)
 	pb.RegisterAuthServiceServer(grpcSrv, grpcserver.NewAuthServer(authSvc))
 
 	errCh := make(chan error, 2)

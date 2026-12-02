@@ -46,6 +46,16 @@ spec:
           value: http://consul:8500
         - name: USERS_GRPC_ADDR
           value: users-service:50051
+        - name: JAEGER_ENDPOINT
+          value: http://jaeger-collector:14268/api/traces
         ports:
         - containerPort: 8080
         - containerPort: 50051
+        volumeMounts:
+        - name: grpc-tls
+          mountPath: /etc/grpc/tls
+          readOnly: true
+      volumes:
+      - name: grpc-tls
+        secret:
+          secretName: grpc-client-secret
